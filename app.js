@@ -5,8 +5,8 @@ const APP_ID = 'elek-analizi';
 const DATA_VERSION = 2;
 
 const TYPES = {
-  granul: { label: 'Granül analizi', short: 'Granül', unit: 'mm', defaults: [4, 2, 1, 0.5, 0.25], sizeDecimals: 3 },
-  toz: { label: 'Toz analizi', short: 'Toz', unit: 'µm', defaults: [150, 125, 90, 75, 63, 45], sizeDecimals: 1 },
+  granul: { label: 'Granül analizi', short: 'Granül', unit: 'mm', defaults: [2.24, 2.2, 2, 1.8, 1.6, 1.4, 1, 0.8, 0.6, 0.5], sizeDecimals: 3 },
+  toz: { label: 'Toz analizi', short: 'Toz', unit: 'µm', defaults: [400, 250, 150, 100, 75, 63, 45], sizeDecimals: 1 },
 };
 
 /* ---------- küçük yardımcılar ---------- */
@@ -155,8 +155,21 @@ function blankPart(type) {
 function blankDraft() {
   return { id: null, name: '', date: todayISO(), note: '', granul: blankPart('granul'), toz: blankPart('toz') };
 }
+/* Varsayılan elek serisi güncellendiğinde: cihazda kayıtlı özel seriyi sıfırla, boş taslakları yeni seriye geçir */
+const DEFAULTS_VERSION = 2;
+function migrateSieveDefaults() {
+  if (store.get('defaultsVersion', 1) >= DEFAULTS_VERSION) return;
+  ORDER.forEach((t) => { try { localStorage.removeItem('elek.sieves.' + t); } catch {} });
+  const saved = store.get('draft.v2', null);
+  if (saved && saved.granul && saved.toz) {
+    ORDER.forEach((t) => { if (!partHasData(saved[t])) saved[t] = blankPart(t); });
+    store.set('draft.v2', saved);
+  }
+  store.set('defaultsVersion', DEFAULTS_VERSION);
+}
 function draft() {
   if (!state.draft) {
+    migrateSieveDefaults();
     const saved = store.get('draft.v2', null);
     state.draft = saved && saved.granul && saved.toz ? saved : blankDraft();
   }
