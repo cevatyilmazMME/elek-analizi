@@ -2,11 +2,11 @@
 'use strict';
 
 const APP_ID = 'elek-analizi';
-const DATA_VERSION = 2;
+const DATA_VERSION = 3; // v3: toz elek açıklıkları da mm
 
 const TYPES = {
   granul: { label: 'Granül analizi', short: 'Granül', unit: 'mm', defaults: [2.5, 2.24, 2.2, 2, 1.8, 1.6, 1.4, 1, 0.8, 0.6, 0.5], sizeDecimals: 3 },
-  toz: { label: 'Toz analizi', short: 'Toz', unit: 'µm', defaults: [400, 250, 150, 100, 75, 63, 45], sizeDecimals: 1 },
+  toz: { label: 'Toz analizi', short: 'Toz', unit: 'mm', defaults: [0.4, 0.25, 0.15, 0.1, 0.075, 0.063, 0.045], sizeDecimals: 3 },
 };
 
 /* ---------- küçük yardımcılar ---------- */
@@ -31,10 +31,13 @@ const fmt = (n, d = 2) => (n === null || n === undefined || !Number.isFinite(n))
   n.toLocaleString('tr-TR', { minimumFractionDigits: d, maximumFractionDigits: d });
 function fmtSize(n, type) {
   if (!Number.isFinite(n)) return '—';
-  const d = TYPES[type].sizeDecimals;
+  const d = 3; // açıklıklar mm, en fazla 3 ondalık
   return n.toLocaleString('tr-TR', { minimumFractionDigits: 0, maximumFractionDigits: d });
 }
-const sizeU = (n, type) => `${fmtSize(n, type)} ${TYPES[type].unit}`;
+/* Ana birim mm; µm her zaman yanında */
+const fmtUm = (mm) => (Math.round(mm * 10000) / 10).toLocaleString('tr-TR', { maximumFractionDigits: 1, useGrouping: false });
+const sizeU = (n) => `${fmtSize(n)} mm (${fmtUm(n)} µm)`;
+const fmtMmUm = (n) => `${fmtSize(n)} mm · ${fmtUm(n)} µm`;
 const fmtDate = (iso) => { if (!iso) return '—'; const [y, m, d] = iso.split('-'); return `${d}.${m}.${y}`; };
 
 const store = {
@@ -157,7 +160,18 @@ function blankDraft() {
 }
 /* Varsayılan elek serisi güncellendiğinde: cihazda kayıtlı özel seriyi sıfırla, boş taslakları yeni seriye geçir */
 const DEFAULTS_VERSION = 3;
+/* Toz biriminin µm'den mm'ye geçişi: cihazdaki ayarlar ve taslak bir kez çevrilir */
+function migrateTozUnit() {
+  if (store.get('tozUnit', 'um') === 'mm') return;
+  const conv = (a) => (Array.isArray(a) ? a.map((v) => Math.round(v / 1000 * 1e6) / 1e6) : a);
+  const sv = store.get('sieves.toz', null); if (Array.isArray(sv)) store.set('sieves.toz', conv(sv));
+  const cu = store.get('custom.toz', null); if (Array.isArray(cu)) store.set('custom.toz', conv(cu));
+  const dr = store.get('draft.v2', null);
+  if (dr && dr.toz && Array.isArray(dr.toz.sieves)) { dr.toz.sieves = umSievesToMm(dr.toz.sieves); store.set('draft.v2', dr); }
+  store.set('tozUnit', 'mm');
+}
 function migrateSieveDefaults() {
+  migrateTozUnit();
   if (store.get('defaultsVersion', 1) >= DEFAULTS_VERSION) return;
   ORDER.forEach((t) => { try { localStorage.removeItem('elek.sieves.' + t); } catch {} });
   const saved = store.get('draft.v2', null);
@@ -206,10 +220,11 @@ const I = {
 };
 
 /* ---------- görünüm: analiz formu ---------- */
-function rangeLabel(r, type) {
-  if (r.upper === null) return `${sizeU(r.size, type)} üzeri (> ${fmtSize(r.size, type)})`;
-  return `${fmtSize(r.size, type)} – ${fmtSize(r.upper, type)} ${TYPES[type].unit} arası`;
+function rangeLabel(r) {
+  if (r.upper === null) return `${fmtSize(r.size)} mm üzeri (> ${fmtUm(r.size)} µm)`;
+  return `${fmtSize(r.size)} – ${fmtSize(r.upper)} mm arası (${fmtUm(r.size)} – ${fmtUm(r.upper)} µm)`;
 }
+function rangeUm(r) { return r.upper === null ? `> ${fmtUm(r.size)}` : `${fmtUm(r.size)} – ${fmtUm(r.upper)}`; }
 function rangeShort(r, type) {
   if (r.upper === null) return `> ${fmtSize(r.size, type)}`;
   return `${fmtSize(r.size, type)} – ${fmtSize(r.upper, type)}`;
@@ -276,7 +291,7 @@ function renderForm() {
             </div>`;
           }).join('')}
           <div class="srow pan">
-            <div><div class="lbl">Elek altı (tava)</div><div class="rng">Aralık: ${last ? `${sizeU(last.size, type)} altı (< ${fmtSize(last.size, type)})` : '—'}</div></div>
+            <div><div class="lbl">Elek altı (tava)</div><div class="rng">Aralık: ${last ? `${fmtSize(last.size)} mm altı (< ${fmtUm(last.size)} µm)` : '—'}</div></div>
             <div class="unit-input"><input type="text" inputmode="decimal" data-pan="1" value="${esc(p.pan)}" placeholder="0,00" aria-label="Elek altı ağırlık (gram)"><span class="u">g</span></div>
             <div class="pct empty" data-pct="pan">%—</div>
           </div>
@@ -332,13 +347,13 @@ function resultsHTML(c, d) {
     return head + `<div class="empty-state">${!c.T ? '2. adımda <b>toplam numune ağırlığını</b> girin.' : '3. adımda <b>elek üstü ağırlıkları</b> girin.'}<br>Tablo ve grafik burada oluşacak.</div>` +
       c.warnings.map((w) => `<div class="alert ${w.k}">${esc(w.t)}</div>`).join('');
   }
-  const dv = (x) => x.v !== null ? fmtSize(x.v, c.type) : (x.note || '—');
+  const dv = (x) => x.v !== null ? `${fmtSize(x.v)}<small class="um">${fmtUm(x.v)} µm</small>` : (x.note ? esc(x.note) : '—');
   return head + `
   <div class="table-wrap"><table class="res">
-    <thead><tr><th>Aralık (${t.unit})</th><th>Ağırlık<br>(g)</th><th class="ret">Elek üstü<br>kalan %</th><th>Kümülatif<br>kalan %</th><th>Geçen<br>%</th></tr></thead>
+    <thead><tr><th>Aralık<br>(mm · µm)</th><th>Ağırlık<br>(g)</th><th class="ret">Elek üstü<br>kalan %</th><th>Kümülatif<br>kalan %</th><th>Geçen<br>%</th></tr></thead>
     <tbody>
-      ${c.rows.map((r) => `<tr><td>${rangeShort(r, c.type)}</td><td class="num">${r.w === null ? '—' : fmt(r.w)}</td><td class="num ret">${fmt(r.pct)}</td><td class="num">${fmt(r.cum)}</td><td class="num">${fmt(r.pass)}</td></tr>`).join('')}
-      <tr class="pan"><td>&lt; ${fmtSize(c.pan.lower, c.type)} (elek altı)</td><td class="num">${c.pan.w === null ? '—' : fmt(c.pan.w)}</td><td class="num ret">${fmt(c.pan.pct)}</td><td class="num">${fmt(100 - c.lossPct)}</td><td class="num">—</td></tr>
+      ${c.rows.map((r) => `<tr><td>${rangeShort(r, c.type)}<small class="um">${rangeUm(r)} µm</small></td><td class="num">${r.w === null ? '—' : fmt(r.w)}</td><td class="num ret">${fmt(r.pct)}</td><td class="num">${fmt(r.cum)}</td><td class="num">${fmt(r.pass)}</td></tr>`).join('')}
+      <tr class="pan"><td>&lt; ${fmtSize(c.pan.lower)} <span class="muted">elek altı</span><small class="um">&lt; ${fmtUm(c.pan.lower)} µm</small></td><td class="num">${c.pan.w === null ? '—' : fmt(c.pan.w)}</td><td class="num ret">${fmt(c.pan.pct)}</td><td class="num">${fmt(100 - c.lossPct)}</td><td class="num">—</td></tr>
       <tr class="tot"><td>Toplam</td><td class="num">${fmt(c.sumW)}</td><td class="num ret">${fmt(100 - c.lossPct)}</td><td></td><td></td></tr>
     </tbody>
   </table></div>
@@ -348,9 +363,9 @@ function resultsHTML(c, d) {
     <span class="strong">Eleme kaybı</span><span class="num strong">${fmt(c.loss)} g · %${fmt(c.lossPct)}</span>
   </div>
   <div class="kpis">
-    <div class="kpi"><div class="k">D10 (${t.unit})</div><div class="v">${dv(c.D.d10)}</div></div>
-    <div class="kpi"><div class="k">D50 (${t.unit})</div><div class="v">${dv(c.D.d50)}</div></div>
-    <div class="kpi"><div class="k">D90 (${t.unit})</div><div class="v">${dv(c.D.d90)}</div></div>
+    <div class="kpi"><div class="k">D10 (mm)</div><div class="v">${dv(c.D.d10)}</div></div>
+    <div class="kpi"><div class="k">D50 (mm)</div><div class="v">${dv(c.D.d50)}</div></div>
+    <div class="kpi"><div class="k">D90 (mm)</div><div class="v">${dv(c.D.d90)}</div></div>
   </div>
   <div class="chart-box"><canvas id="chart" aria-label="Granülometri eğrisi: açıklığa karşı geçen yüzde"></canvas></div>
   ${c.warnings.map((w) => `<div class="alert ${w.k}">${esc(w.t)}</div>`).join('')}`;
@@ -396,7 +411,7 @@ function drawChart(ctx, X, Y, W, H, c, opt = {}) {
   });
   // eksen başlıkları
   ctx.fillStyle = '#18202b'; ctx.font = `600 ${12 * f}px -apple-system,Segoe UI,Roboto,Arial,sans-serif`;
-  ctx.fillText(`Elek açıklığı (${TYPES[c.type].unit}, log ölçek)`, X + pad.l + pw / 2, Y + pad.t + ph + 21 * f);
+  ctx.fillText(`Elek açıklığı (mm, log ölçek)`, X + pad.l + pw / 2, Y + pad.t + ph + 21 * f);
   ctx.save(); ctx.translate(X + 12 * f, Y + pad.t + ph / 2); ctx.rotate(-Math.PI / 2); ctx.textBaseline = 'middle'; ctx.fillText('Geçen %', 0, 0); ctx.restore();
   // eğri
   const s = [...pts].sort((a, b) => a.x - b.x);
@@ -444,7 +459,7 @@ function reportPage(rec, type, idx, n) {
   });
   y += 20;
   // tablo
-  const cols = [{ h: `Aralık (${t.unit})`, w: 330, a: 'left' }, { h: 'Ağırlık (g)', w: 170 }, { h: 'Elek üstü %', w: 160 }, { h: 'Kümülatif kalan %', w: 200 }, { h: 'Geçen %', w: 200 }];
+  const cols = [{ h: 'Aralık: mm (µm)', w: 390, a: 'left' }, { h: 'Ağırlık (g)', w: 140 }, { h: 'Elek üstü %', w: 160 }, { h: 'Kümülatif kalan %', w: 215 }, { h: 'Geçen %', w: 155 }];
   const tw = cols.reduce((a, b) => a + b.w, 0);
   const sx = M; let cx;
   { const bandH = 50 + (c.rows.length + 1) * 46 + 50; x.fillStyle = '#e3f3f1'; x.fillRect(sx + cols[0].w + cols[1].w, y, cols[2].w, bandH); }
@@ -452,8 +467,8 @@ function reportPage(rec, type, idx, n) {
   x.font = F(700, 21); x.fillStyle = '#18202b';
   cx = sx; cols.forEach((col) => { x.textAlign = col.a === 'left' ? 'left' : 'right'; x.fillText(col.h, col.a === 'left' ? cx + 14 : cx + col.w - 14, y + 33); cx += col.w; });
   y += 50;
-  const rowsData = c.rows.map((r) => [rangeShort(r, type), r.w === null ? '—' : fmt(r.w), fmt(r.pct), fmt(r.cum), fmt(r.pass)]);
-  rowsData.push([`< ${fmtSize(c.pan.lower, type)} (elek altı)`, c.pan.w === null ? '—' : fmt(c.pan.w), fmt(c.pan.pct), c.T ? fmt(100 - c.lossPct) : '—', '—']);
+  const rowsData = c.rows.map((r) => [`${rangeShort(r, type)}  (${rangeUm(r)})`, r.w === null ? '—' : fmt(r.w), fmt(r.pct), fmt(r.cum), fmt(r.pass)]);
+  rowsData.push([`< ${fmtSize(c.pan.lower)}  (< ${fmtUm(c.pan.lower)}) elek altı`, c.pan.w === null ? '—' : fmt(c.pan.w), fmt(c.pan.pct), c.T ? fmt(100 - c.lossPct) : '—', '—']);
   x.font = F(400, 23);
   rowsData.forEach((rd, i) => {
     if (i === rowsData.length - 1) { x.fillStyle = '#f5f8f7'; x.fillRect(sx, y, cols[0].w + cols[1].w, 46); x.fillRect(sx + cols[0].w + cols[1].w + cols[2].w, y, tw - (cols[0].w + cols[1].w + cols[2].w), 46); }
@@ -469,8 +484,9 @@ function reportPage(rec, type, idx, n) {
   x.textAlign = 'left';
   // denge + D
   const bal = [['Tartılan toplam (elek üstleri + elek altı)', `${fmt(c.sumW)} g`], ['Eleme kaybı', `${fmt(c.loss)} g · %${fmt(c.lossPct)}`]];
-  const dv = (d) => d.v !== null ? fmtSize(d.v, type) : (d.note || '—');
-  bal.push([`D10 / D50 / D90 (${t.unit})`, `${dv(c.D.d10)} / ${dv(c.D.d50)} / ${dv(c.D.d90)}`]);
+  const dv = (d) => d.v !== null ? fmtSize(d.v) : (d.note || '—');
+  const du = (d) => d.v !== null ? fmtUm(d.v) : (d.note ? d.note[0] + fmtUm(parseNum(d.note.slice(1))) : '—');
+  bal.push(['D10 / D50 / D90', `${dv(c.D.d10)} / ${dv(c.D.d50)} / ${dv(c.D.d90)} mm  (${du(c.D.d10)} / ${du(c.D.d50)} / ${du(c.D.d90)} µm)`]);
   bal.forEach(([k, v]) => { x.font = F(600, 23); x.fillStyle = '#5f6b7a'; x.fillText(k, M, y); x.font = F(700, 24); x.fillStyle = '#18202b'; x.textAlign = 'right'; x.fillText(v, sx + tw, y); x.textAlign = 'left'; y += 40; });
   y += 14;
   // grafik
@@ -527,12 +543,12 @@ function partAOA(rec, type, no, n) {
   return [
     [`${n > 1 ? no + '. ' : ''}${partTitle(rec, type).toLocaleUpperCase('tr')}${n > 1 && no > 1 ? ' (granül analizinin ardından)' : ''}`],
     ['Toplam numune ağırlığı (g)', c.T ?? ''],
-    [`Elek açıklığı (${t.unit})`, `Aralık (${t.unit})`, 'Ağırlık (g)', 'Elek üstü kalan %', 'Kümülatif kalan %', 'Geçen %'],
-    ...c.rows.map((r) => [r.size, rangeShort(r, type), r.w ?? '', r2(r.pct), r2(r.cum), r2(r.pass)]),
-    ['Elek altı (tava)', `< ${fmtSize(c.pan.lower, type)}`, c.pan.w ?? '', r2(c.pan.pct), c.T ? r2(100 - c.lossPct) : '', ''],
-    ['Toplam', '', r2(c.sumW), c.T ? r2(100 - c.lossPct) : '', '', ''],
+    ['Elek açıklığı (mm)', 'Elek açıklığı (µm)', 'Aralık (mm)', 'Aralık (µm)', 'Ağırlık (g)', 'Elek üstü kalan %', 'Kümülatif kalan %', 'Geçen %'],
+    ...c.rows.map((r) => [r.size, Math.round(r.size * 10000) / 10, rangeShort(r, type), rangeUm(r), r.w ?? '', r2(r.pct), r2(r.cum), r2(r.pass)]),
+    ['Elek altı (tava)', '', `< ${fmtSize(c.pan.lower)}`, `< ${fmtUm(c.pan.lower)}`, c.pan.w ?? '', r2(c.pan.pct), c.T ? r2(100 - c.lossPct) : '', ''],
+    ['Toplam', '', '', '', r2(c.sumW), c.T ? r2(100 - c.lossPct) : '', '', ''],
     ['Tartılan toplam (g)', r2(c.sumW)], ['Eleme kaybı (g)', r2(c.loss)], ['Eleme kaybı (%)', r2(c.lossPct)],
-    [`D10 (${t.unit})`, dv(c.D.d10)], [`D50 (${t.unit})`, dv(c.D.d50)], [`D90 (${t.unit})`, dv(c.D.d90)],
+    ['D10 (mm)', dv(c.D.d10)], ['D50 (mm)', dv(c.D.d50)], ['D90 (mm)', dv(c.D.d90)],
   ];
 }
 function makeXLSX(recs) {
@@ -544,7 +560,7 @@ function makeXLSX(recs) {
     if (types.length > 1) aoa.push(['Analiz sırası', types.map((ty, i) => `${i + 1}. ${TYPES[ty].label}`).join(' → ')]);
     types.forEach((ty, i) => { aoa.push([]); aoa = aoa.concat(partAOA(rec, ty, i + 1, types.length)); });
     const ws = XLSX.utils.aoa_to_sheet(aoa);
-    ws['!cols'] = [{ wch: 28 }, { wch: 18 }, { wch: 13 }, { wch: 11 }, { wch: 18 }, { wch: 11 }];
+    ws['!cols'] = [{ wch: 28 }, { wch: 18 }, { wch: 16 }, { wch: 14 }, { wch: 12 }, { wch: 17 }, { wch: 17 }, { wch: 10 }];
     const base = (rec.name || 'Numune').replace(/[\\/?*[\]:]/g, ' ').slice(0, 24).trim() || 'Numune';
     let nm = base, k = 2; while (used.has(nm.toLowerCase())) nm = `${base.slice(0, 22)} ${k++}`;
     used.add(nm.toLowerCase());
@@ -637,15 +653,8 @@ function toast(msg) {
 /* Standart elek kataloğu (mm). Her iki analizde de aç/kapa listesi olarak görünür. */
 const STD_SIEVES_MM = [2.5, 2.24, 2.2, 2, 1.8, 1.6, 1.4, 1, 0.8, 0.6, 0.5, 0.4, 0.25, 0.15, 0.1, 0.075, 0.063, 0.045];
 const r6 = (n) => Math.round(n * 1e6) / 1e6;
-const mmToUnit = (mm, type) => r6(type === 'toz' ? mm * 1000 : mm);
-const unitToMm = (v, type) => r6(type === 'toz' ? v / 1000 : v);
-function sieveLabel(v, type) {
-  const mm = unitToMm(v, type);
-  const um = r6(mm * 1000);
-  const main = `${fmtSize(v, type)} ${TYPES[type].unit}`;
-  const alt = type === 'toz' ? `${fmtSize(mm, 'granul')} mm` : (mm < 1 ? `${fmtSize(um, 'toz')} µm` : '');
-  return { main, alt };
-}
+const mmToUnit = (mm) => r6(mm);
+function sieveLabel(v) { return { main: `${fmtSize(v)} mm`, alt: `${fmtUm(v)} µm` }; }
 function getCustomSieves(type) { const c = store.get('custom.' + type, []); return Array.isArray(c) ? c.filter((n) => Number.isFinite(n) && n > 0) : []; }
 
 function openSieveEditor() {
@@ -673,20 +682,19 @@ function openSieveEditor() {
     <div class="tquick"><button class="btn small" type="button" data-defaults>Varsayılan seriyi aç</button><button class="btn small" type="button" data-none>Hepsini kapat</button></div>
     <div id="eRows" class="tlist">${rowsHTML()}</div>
     <div class="field" style="margin:14px 0 6px"><label for="eNew">Elle elek ekle (${t.unit})</label>
-      <div style="display:flex;gap:8px"><div class="unit-input" style="flex:1"><input type="text" inputmode="decimal" id="eNew" placeholder="${type === 'toz' ? 'örn. 90' : 'örn. 3,15'}" aria-label="Yeni elek açıklığı (${t.unit})"><span class="u">${t.unit}</span></div>
+      <div style="display:flex;gap:8px"><div class="unit-input" style="flex:1"><input type="text" inputmode="decimal" id="eNew" placeholder="${type === 'toz' ? 'örn. 0,09' : 'örn. 3,15'}" aria-label="Yeni elek açıklığı (${t.unit})"><span class="u">${t.unit}</span></div>
       <button class="btn" type="button" data-addc>${I.plus}Ekle</button></div></div>
     <div id="eErr"></div>
     <label style="display:flex;gap:10px;align-items:center;margin:10px 0 12px;font-size:14.5px"><input type="checkbox" class="check" id="eDefault" checked>Bu seriyi sonraki ${t.short.toLowerCase()} analizlerinde de kullan</label>
     <div class="actions"><button class="btn" type="button" data-close>Vazgeç</button><button class="btn primary" type="button" data-apply>Uygula</button></div>
-    <p class="hint" style="margin-top:10px">Varsayılan seri: ${t.defaults.map((v) => fmtSize(v, type)).join(' · ')} ${t.unit}</p>
+    <p class="hint" style="margin-top:10px">Varsayılan seri: ${t.defaults.map((v) => fmtSize(v)).join(' · ')} mm</p>
   `, (root, close) => {
     const redraw = () => { $('#eRows', root).innerHTML = rowsHTML(); $('#eCount', root).innerHTML = countHTML(); };
     const err = (m) => { $('#eErr', root).innerHTML = m ? `<div class="alert err" style="margin-bottom:8px">${esc(m)}</div>` : ''; };
     const addCustom = () => {
       const inp = $('#eNew', root); const v = parseNum(inp.value);
       if (!Number.isFinite(v) || v <= 0) return err(`Geçerli bir açıklık yazın (sıfırdan büyük, birim ${t.unit}).`);
-      if (type === 'toz' && v < 5) return err(`Toz analizinde birim µm. ${fmtSize(v, 'granul')} mm demek istediysen ${fmtSize(v * 1000, 'toz')} yaz.`);
-      if (type === 'granul' && v > 200) return err('Granül analizinde birim mm. Bu değer çok büyük görünüyor; µm ise toz analizine ekleyin.');
+      if (v > 50) return err(`Birim mm. ${fmtUm(v / 1000)} µm demek istediysen ${fmtSize(v / 1000)} yaz.`);
       const val = r6(v);
       if (!stdSet.has(val) && !custom.includes(val)) custom.push(val);
       active.add(val); inp.value = ''; err(''); redraw();
@@ -730,13 +738,17 @@ function cleanRecord(d) {
   };
 }
 /* Sürüm 1 kaydı (tek analiz) -> sürüm 2 numune kaydı */
+const umSievesToMm = (sv) => (sv || []).map((x) => ({ ...x, size: Math.round(x.size / 1000 * 1e6) / 1e6 }));
 function migrateRecord(r) {
   if (!r || typeof r !== 'object') return null;
-  if (r.v >= 2 || r.granul !== undefined || r.toz !== undefined) {
-    return (r.granul && partHasData(r.granul)) || (r.toz && partHasData(r.toz)) ? r : null;
+  if (r.v >= 3) return (r.granul && partHasData(r.granul)) || (r.toz && partHasData(r.toz)) ? r : null;
+  if (r.v === 2 || r.granul !== undefined || r.toz !== undefined) {
+    if (!((r.granul && partHasData(r.granul)) || (r.toz && partHasData(r.toz)))) return null;
+    // v2: toz açıklıkları µm idi -> mm
+    return { ...r, toz: r.toz ? { ...r.toz, sieves: umSievesToMm(r.toz.sieves) } : r.toz, v: DATA_VERSION };
   }
   if (!TYPES[r.type] || !Array.isArray(r.sieves)) return null;
-  const p = { total: r.total, sieves: r.sieves, pan: r.pan }; if (r.type === 'toz') p.method = r.method || 'Kuru';
+  const p = { total: r.total, sieves: r.type === 'toz' ? umSievesToMm(r.sieves) : r.sieves, pan: r.pan }; if (r.type === 'toz') p.method = r.method || 'Kuru';
   return cleanRecord({ id: r.id, name: r.name, date: r.date, note: r.note, createdAt: r.createdAt, updatedAt: r.updatedAt, granul: r.type === 'granul' ? p : null, toz: r.type === 'toz' ? p : null });
 }
 
@@ -783,7 +795,7 @@ async function loadRecords() {
     const raw = await DB.all();
     const out = [];
     for (const r of raw) {
-      if (r.v >= 2) { out.push(r); continue; }
+      if (r.v >= DATA_VERSION) { out.push(r); continue; }
       const m = migrateRecord(r); if (m) { await DB.put(m); out.push(m); }
     }
     state.records = out.sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.updatedAt || '').localeCompare(a.updatedAt || ''));
@@ -796,7 +808,7 @@ function partSummary(rec, type) {
   const p = rec[type];
   if (!p) return `<div class="m"><span class="tag ${type} off">${TYPES[type].short}</span>girilmedi</div>`;
   const c = compute(partInput(p, type)); const u = TYPES[type].unit;
-  const d50 = c.D.d50.v !== null ? `${fmtSize(c.D.d50.v, type)} ${u}` : (c.D.d50.note ? `${c.D.d50.note} ${u}` : '—');
+  const d50 = c.D.d50.v !== null ? `${fmtSize(c.D.d50.v)} mm (${fmtUm(c.D.d50.v)} µm)` : (c.D.d50.note ? `${c.D.d50.note} ${u}` : '—');
   return `<div class="m"><span class="tag ${type}">${TYPES[type].short}</span>${fmt(c.T)} g${type === 'toz' && p.method ? ' · ' + esc(p.method) : ''} · elek altı %${fmt(c.pan.pct)} · D50 ${d50} · kayıp %${fmt(c.lossPct)}</div>`;
 }
 function renderRecords() {
@@ -876,7 +888,7 @@ async function renderSettings() {
     </ol>
 
     <h3>Elek serileri</h3>
-    <p class="hint" style="margin-bottom:8px">Granül: ${getSieveDefaults('granul').map((v) => fmtSize(v, 'granul')).join(' · ')} mm<br>Toz: ${getSieveDefaults('toz').map((v) => fmtSize(v, 'toz')).join(' · ')} µm<br>Değiştirmek için analiz ekranında "Elekleri düzenle".</p>
+    <p class="hint" style="margin-bottom:8px">Granül: ${getSieveDefaults('granul').map((v) => fmtSize(v, 'granul')).join(' · ')} mm<br>Toz: ${getSieveDefaults('toz').map((v) => fmtSize(v)).join(' · ')} mm<br>Değiştirmek için analiz ekranında "Elekleri düzenle".</p>
 
     <h3>Hesaplama</h3>
     <p class="hint">Her numunede granül ve toz analizi ayrı hesaplanır; her biri kendi toplam ağırlığını kullanır. Kalan % = elek üstü ağırlık ÷ o analizin toplam numune ağırlığı × 100. Kümülatif kalan % = o eleğe kadar (dahil) kalanların toplamı. Geçen % = 100 − kümülatif kalan %. Eleme kaybı = toplam numune ağırlığı − (elek üstleri + elek altı). D10/D50/D90, geçen % eğrisinde log-açıklık üzerinden doğrusal enterpolasyonla bulunur; aralık dışındaysa "&lt;" veya "&gt;" ile gösterilir.</p>
