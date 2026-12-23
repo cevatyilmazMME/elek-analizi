@@ -5,7 +5,7 @@ const APP_ID = 'elek-analizi';
 const DATA_VERSION = 2;
 
 const TYPES = {
-  granul: { label: 'Granül analizi', short: 'Granül', unit: 'mm', defaults: [2.24, 2.2, 2, 1.8, 1.6, 1.4, 1, 0.8, 0.6, 0.5], sizeDecimals: 3 },
+  granul: { label: 'Granül analizi', short: 'Granül', unit: 'mm', defaults: [2.5, 2.24, 2.2, 2, 1.8, 1.6, 1.4, 1, 0.8, 0.6, 0.5], sizeDecimals: 3 },
   toz: { label: 'Toz analizi', short: 'Toz', unit: 'µm', defaults: [400, 250, 150, 100, 75, 63, 45], sizeDecimals: 1 },
 };
 
@@ -156,7 +156,7 @@ function blankDraft() {
   return { id: null, name: '', date: todayISO(), note: '', granul: blankPart('granul'), toz: blankPart('toz') };
 }
 /* Varsayılan elek serisi güncellendiğinde: cihazda kayıtlı özel seriyi sıfırla, boş taslakları yeni seriye geçir */
-const DEFAULTS_VERSION = 2;
+const DEFAULTS_VERSION = 3;
 function migrateSieveDefaults() {
   if (store.get('defaultsVersion', 1) >= DEFAULTS_VERSION) return;
   ORDER.forEach((t) => { try { localStorage.removeItem('elek.sieves.' + t); } catch {} });
@@ -634,48 +634,82 @@ function toast(msg) {
 }
 
 /* ---------- elek düzenleyici ---------- */
+/* Standart elek kataloğu (mm). Her iki analizde de aç/kapa listesi olarak görünür. */
+const STD_SIEVES_MM = [2.5, 2.24, 2.2, 2, 1.8, 1.6, 1.4, 1, 0.8, 0.6, 0.5, 0.4, 0.25, 0.15, 0.1, 0.075, 0.063, 0.045];
+const r6 = (n) => Math.round(n * 1e6) / 1e6;
+const mmToUnit = (mm, type) => r6(type === 'toz' ? mm * 1000 : mm);
+const unitToMm = (v, type) => r6(type === 'toz' ? v / 1000 : v);
+function sieveLabel(v, type) {
+  const mm = unitToMm(v, type);
+  const um = r6(mm * 1000);
+  const main = `${fmtSize(v, type)} ${TYPES[type].unit}`;
+  const alt = type === 'toz' ? `${fmtSize(mm, 'granul')} mm` : (mm < 1 ? `${fmtSize(um, 'toz')} µm` : '');
+  return { main, alt };
+}
+function getCustomSieves(type) { const c = store.get('custom.' + type, []); return Array.isArray(c) ? c.filter((n) => Number.isFinite(n) && n > 0) : []; }
+
 function openSieveEditor() {
   const d = part(); const type = state.type; const t = TYPES[type];
-  let list = [...d.sieves].sort((a, b) => b.size - a.size).map((s) => String(s.size).replace('.', ','));
-  const rowsHTML = () => list.map((v, i) => `<div class="erow"><span class="no">${i + 1}.</span>
-      <div class="unit-input"><input type="text" inputmode="decimal" data-ei="${i}" value="${esc(v)}" placeholder="açıklık" aria-label="${i + 1}. elek açıklığı (${t.unit})"><span class="u">${t.unit}</span></div>
-      <button class="icon-btn danger" data-del="${i}" title="Bu eleği kaldır" type="button">${I.trash}</button></div>`).join('');
+  const stdSet = new Set(STD_SIEVES_MM.map((mm) => mmToUnit(mm, type)));
+  let custom = getCustomSieves(type).filter((v) => !stdSet.has(v));
+  // aktif seri ve ağırlıklar
+  const active = new Set(d.sieves.map((s) => s.size));
+  const weighted = new Set(d.sieves.filter((s) => String(s.w ?? '').trim() !== '').map((s) => s.size));
+  d.sieves.forEach((s) => { if (!stdSet.has(s.size) && !custom.includes(s.size)) custom.push(s.size); });
+  const allSizes = () => [...new Set([...stdSet, ...custom])].sort((a, b) => b - a);
+  const rowsHTML = () => allSizes().map((v) => {
+    const on = active.has(v); const lb = sieveLabel(v, type); const isCustom = !stdSet.has(v);
+    return `<div class="trow${on ? ' on' : ''}">
+      <button type="button" class="tgl" role="switch" aria-checked="${on}" data-tg="${v}" aria-label="${esc(lb.main)} eleği ${on ? 'açık' : 'kapalı'}"><span class="knob"></span></button>
+      <button type="button" class="tlbl" data-tg="${v}"><b>${esc(lb.main)}</b>${lb.alt ? `<small>${esc(lb.alt)}</small>` : ''}${isCustom ? '<span class="ctag">elle eklendi</span>' : ''}${weighted.has(v) ? `<span class="wtag${on ? '' : ' warn'}">${on ? 'ağırlık girili' : 'kapatılırsa ağırlığı silinir'}</span>` : ''}</button>
+      ${isCustom ? `<button class="icon-btn danger" data-delc="${v}" title="Listeden kaldır" type="button">${I.trash}</button>` : '<span></span>'}
+    </div>`;
+  }).join('');
+  const countHTML = () => `<b>${active.size}</b> elek açık · sıralama otomatik (büyükten küçüğe), elek altı (tava) otomatik eklenir`;
   sheet(`
     <div class="close-row"><h3>Elekleri düzenle · ${t.label}</h3><button class="icon-btn" data-close>${I.x}</button></div>
-    <p class="hint">Her satıra bir elek açıklığı yazın (birim: <b>${t.unit}</b>). Sıralama önemli değil; kaydederken büyükten küçüğe dizilir. Elek altı (tava) otomatik eklenir. Girilmiş ağırlıklar aynı açıklıktaki elekte korunur.</p>
-    <div id="eRows">${rowsHTML()}</div>
-    <button class="btn" type="button" data-add style="width:100%;margin:4px 0 12px">${I.plus}Elek ekle</button>
-    <label style="display:flex;gap:10px;align-items:center;margin-bottom:12px;font-size:14.5px"><input type="checkbox" class="check" id="eDefault" checked>Bu seriyi sonraki ${t.short.toLowerCase()} analizlerinde de kullan</label>
+    <p class="hint">Kullanacağın elekleri <b>aç</b>, kullanmayacaklarını <b>kapat</b>. Listede olmayan bir elek için aşağıdan elle ekle.</p>
+    <div class="tcount" id="eCount">${countHTML()}</div>
+    <div class="tquick"><button class="btn small" type="button" data-defaults>Varsayılan seriyi aç</button><button class="btn small" type="button" data-none>Hepsini kapat</button></div>
+    <div id="eRows" class="tlist">${rowsHTML()}</div>
+    <div class="field" style="margin:14px 0 6px"><label for="eNew">Elle elek ekle (${t.unit})</label>
+      <div style="display:flex;gap:8px"><div class="unit-input" style="flex:1"><input type="text" inputmode="decimal" id="eNew" placeholder="${type === 'toz' ? 'örn. 90' : 'örn. 3,15'}" aria-label="Yeni elek açıklığı (${t.unit})"><span class="u">${t.unit}</span></div>
+      <button class="btn" type="button" data-addc>${I.plus}Ekle</button></div></div>
     <div id="eErr"></div>
-    <div class="actions">
-      <button class="btn" type="button" data-reset>Varsayılan seri</button>
-      <button class="btn primary" type="button" data-apply>Uygula</button>
-    </div>
+    <label style="display:flex;gap:10px;align-items:center;margin:10px 0 12px;font-size:14.5px"><input type="checkbox" class="check" id="eDefault" checked>Bu seriyi sonraki ${t.short.toLowerCase()} analizlerinde de kullan</label>
+    <div class="actions"><button class="btn" type="button" data-close>Vazgeç</button><button class="btn primary" type="button" data-apply>Uygula</button></div>
     <p class="hint" style="margin-top:10px">Varsayılan seri: ${t.defaults.map((v) => fmtSize(v, type)).join(' · ')} ${t.unit}</p>
   `, (root, close) => {
-    const sync = () => { $$('[data-ei]', root).forEach((inp) => { list[+inp.dataset.ei] = inp.value; }); };
-    const redraw = (focusLast) => { $('#eRows', root).innerHTML = rowsHTML(); if (focusLast) { const ins = $$('[data-ei]', root); ins[ins.length - 1]?.focus(); } };
-    root.addEventListener('input', (e) => { if (e.target.dataset.ei !== undefined) sync(); });
+    const redraw = () => { $('#eRows', root).innerHTML = rowsHTML(); $('#eCount', root).innerHTML = countHTML(); };
+    const err = (m) => { $('#eErr', root).innerHTML = m ? `<div class="alert err" style="margin-bottom:8px">${esc(m)}</div>` : ''; };
+    const addCustom = () => {
+      const inp = $('#eNew', root); const v = parseNum(inp.value);
+      if (!Number.isFinite(v) || v <= 0) return err(`Geçerli bir açıklık yazın (sıfırdan büyük, birim ${t.unit}).`);
+      if (type === 'toz' && v < 5) return err(`Toz analizinde birim µm. ${fmtSize(v, 'granul')} mm demek istediysen ${fmtSize(v * 1000, 'toz')} yaz.`);
+      if (type === 'granul' && v > 200) return err('Granül analizinde birim mm. Bu değer çok büyük görünüyor; µm ise toz analizine ekleyin.');
+      const val = r6(v);
+      if (!stdSet.has(val) && !custom.includes(val)) custom.push(val);
+      active.add(val); inp.value = ''; err(''); redraw();
+    };
     root.addEventListener('click', (e) => {
-      const del = e.target.closest('[data-del]');
-      if (del) { sync(); list.splice(+del.dataset.del, 1); redraw(); }
-      if (e.target.closest('[data-add]')) { sync(); list.push(''); redraw(true); }
-      if (e.target.closest('[data-reset]')) { list = t.defaults.map((v) => String(v).replace('.', ',')); redraw(); }
+      const tg = e.target.closest('[data-tg]');
+      if (tg) { const v = Number(tg.dataset.tg); active.has(v) ? active.delete(v) : active.add(v); err(''); redraw(); return; }
+      const dc = e.target.closest('[data-delc]');
+      if (dc) { const v = Number(dc.dataset.delc); custom = custom.filter((x) => x !== v); active.delete(v); redraw(); return; }
+      if (e.target.closest('[data-addc]')) { addCustom(); return; }
+      if (e.target.closest('[data-defaults]')) { active.clear(); TYPES[type].defaults.forEach((v) => { active.add(v); if (!stdSet.has(v) && !custom.includes(v)) custom.push(v); }); redraw(); return; }
+      if (e.target.closest('[data-none]')) { active.clear(); redraw(); return; }
       if (e.target.closest('[data-apply]')) {
-        sync();
-        const nums = list.map((v) => v.trim()).filter(Boolean).map(parseNum);
-        let err = '';
-        if (!nums.length) err = 'En az bir elek açıklığı girin.';
-        else if (nums.some((n) => !Number.isFinite(n) || n <= 0)) err = 'Açıklıklar sıfırdan büyük sayı olmalı (örn. 0,5 veya 75).';
-        else if (new Set(nums).size !== nums.length) err = 'Aynı açıklık birden fazla kez yazılmış.';
-        if (err) { $('#eErr', root).innerHTML = `<div class="alert err" style="margin-bottom:12px">${esc(err)}</div>`; return; }
-        const sorted = [...nums].sort((a, b) => b - a);
+        if (!active.size) return err('En az bir elek açık olmalı.');
+        const sorted = [...active].sort((a, b) => b - a);
         const old = new Map(d.sieves.map((s) => [s.size, s.w]));
         d.sieves = sorted.map((size) => ({ size, w: old.get(size) ?? '' }));
+        store.set('custom.' + type, custom);
         if ($('#eDefault', root).checked) store.set('sieves.' + type, sorted);
-        saveDraft(); close(); renderForm(); toast('Elek serisi güncellendi');
+        saveDraft(); close(); renderForm(); toast(`Elek serisi güncellendi · ${sorted.length} elek`);
       }
     });
+    $('#eNew', root).addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); addCustom(); } });
   });
 }
 
