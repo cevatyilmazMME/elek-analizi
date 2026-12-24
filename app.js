@@ -5,7 +5,7 @@ const APP_ID = 'elek-analizi';
 const DATA_VERSION = 3; // v3: toz elek açıklıkları da mm
 
 const TYPES = {
-  granul: { label: 'Granül analizi', short: 'Granül', unit: 'mm', defaults: [2.5, 2.24, 2.2, 2, 1.8, 1.6, 1.4, 1, 0.8, 0.6, 0.5], sizeDecimals: 3 },
+  granul: { label: 'Granül analizi', short: 'Granül', unit: 'mm', defaults: [2.24, 2.2, 2, 1.8, 1.6, 1.4, 1, 0.8, 0.6, 0.5], sizeDecimals: 3 },
   toz: { label: 'Toz analizi', short: 'Toz', unit: 'mm', defaults: [0.4, 0.25, 0.15, 0.1, 0.075, 0.063, 0.045], sizeDecimals: 3 },
 };
 
@@ -159,7 +159,7 @@ function blankDraft() {
   return { id: null, name: '', date: todayISO(), note: '', granul: blankPart('granul'), toz: blankPart('toz') };
 }
 /* Varsayılan elek serisi güncellendiğinde: cihazda kayıtlı özel seriyi sıfırla, boş taslakları yeni seriye geçir */
-const DEFAULTS_VERSION = 3;
+const DEFAULTS_VERSION = 4;
 /* Toz biriminin µm'den mm'ye geçişi: cihazdaki ayarlar ve taslak bir kez çevrilir */
 function migrateTozUnit() {
   if (store.get('tozUnit', 'um') === 'mm') return;
@@ -220,15 +220,11 @@ const I = {
 };
 
 /* ---------- görünüm: analiz formu ---------- */
-function rangeLabel(r) {
-  if (r.upper === null) return `${fmtSize(r.size)} mm üzeri (> ${fmtUm(r.size)} µm)`;
-  return `${fmtSize(r.size)} – ${fmtSize(r.upper)} mm arası (${fmtUm(r.size)} – ${fmtUm(r.upper)} µm)`;
-}
-function rangeUm(r) { return r.upper === null ? `> ${fmtUm(r.size)}` : `${fmtUm(r.size)} – ${fmtUm(r.upper)}`; }
-function rangeShort(r, type) {
-  if (r.upper === null) return `> ${fmtSize(r.size, type)}`;
-  return `${fmtSize(r.size, type)} – ${fmtSize(r.upper, type)}`;
-}
+/* Aralıklar laboratuvar formundaki gibi: büyük – küçük, en üstte "> x", en altta "x altı" */
+const fmtR = (n) => (Number.isFinite(n) ? n.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 3 }) : '—');
+function rangeShort(r) { return r.upper === null ? `> ${fmtR(r.size)}` : `${fmtR(r.upper)} – ${fmtR(r.size)}`; }
+function rangeUm(r) { return r.upper === null ? `> ${fmtUm(r.size)}` : `${fmtUm(r.upper)} – ${fmtUm(r.size)}`; }
+const panShort = (lower) => `${fmtR(lower)} altı`;
 
 function statusChip(type) {
   const p = part(type); const c = compute(partInput(p, type));
@@ -285,13 +281,13 @@ function renderForm() {
           ${sorted.map((s, i) => {
             const r = { size: s.size, upper: i === 0 ? null : sorted[i - 1].size };
             return `<div class="srow" data-row="${i}">
-              <div><div class="lbl">${sizeU(s.size, type)} elek üstü</div><div class="rng">Aralık: ${rangeLabel(r, type)}</div></div>
+              <div><div class="lbl">${rangeShort(r)} mm</div><div class="rng">${fmtSize(s.size)} mm elek üstü · ${rangeUm(r)} µm</div></div>
               <div class="unit-input"><input type="text" inputmode="decimal" data-w="${s.size}" value="${esc(s.w)}" placeholder="0,00" aria-label="${sizeU(s.size, type)} elek üstü ağırlık (gram)"><span class="u">g</span></div>
               <div class="pct empty" data-pct="${s.size}">%—</div>
             </div>`;
           }).join('')}
           <div class="srow pan">
-            <div><div class="lbl">Elek altı (tava)</div><div class="rng">Aralık: ${last ? `${fmtSize(last.size)} mm altı (< ${fmtUm(last.size)} µm)` : '—'}</div></div>
+            <div><div class="lbl">${last ? `${fmtR(last.size)} mm altı` : 'Elek altı'}</div><div class="rng">Elek altı (tava)${last ? ` · < ${fmtUm(last.size)} µm` : ''}</div></div>
             <div class="unit-input"><input type="text" inputmode="decimal" data-pan="1" value="${esc(p.pan)}" placeholder="0,00" aria-label="Elek altı ağırlık (gram)"><span class="u">g</span></div>
             <div class="pct empty" data-pct="pan">%—</div>
           </div>
@@ -353,7 +349,7 @@ function resultsHTML(c, d) {
     <thead><tr><th>Aralık<br>(mm · µm)</th><th>Ağırlık<br>(g)</th><th class="ret">Elek üstü<br>kalan %</th><th>Kümülatif<br>kalan %</th><th>Geçen<br>%</th></tr></thead>
     <tbody>
       ${c.rows.map((r) => `<tr><td>${rangeShort(r, c.type)}<small class="um">${rangeUm(r)} µm</small></td><td class="num">${r.w === null ? '—' : fmt(r.w)}</td><td class="num ret">${fmt(r.pct)}</td><td class="num">${fmt(r.cum)}</td><td class="num">${fmt(r.pass)}</td></tr>`).join('')}
-      <tr class="pan"><td>&lt; ${fmtSize(c.pan.lower)} <span class="muted">elek altı</span><small class="um">&lt; ${fmtUm(c.pan.lower)} µm</small></td><td class="num">${c.pan.w === null ? '—' : fmt(c.pan.w)}</td><td class="num ret">${fmt(c.pan.pct)}</td><td class="num">${fmt(100 - c.lossPct)}</td><td class="num">—</td></tr>
+      <tr class="pan"><td>${panShort(c.pan.lower)}<small class="um">&lt; ${fmtUm(c.pan.lower)} µm · elek altı</small></td><td class="num">${c.pan.w === null ? '—' : fmt(c.pan.w)}</td><td class="num ret">${fmt(c.pan.pct)}</td><td class="num">${fmt(100 - c.lossPct)}</td><td class="num">—</td></tr>
       <tr class="tot"><td>Toplam</td><td class="num">${fmt(c.sumW)}</td><td class="num ret">${fmt(100 - c.lossPct)}</td><td></td><td></td></tr>
     </tbody>
   </table></div>
@@ -468,7 +464,7 @@ function reportPage(rec, type, idx, n) {
   cx = sx; cols.forEach((col) => { x.textAlign = col.a === 'left' ? 'left' : 'right'; x.fillText(col.h, col.a === 'left' ? cx + 14 : cx + col.w - 14, y + 33); cx += col.w; });
   y += 50;
   const rowsData = c.rows.map((r) => [`${rangeShort(r, type)}  (${rangeUm(r)})`, r.w === null ? '—' : fmt(r.w), fmt(r.pct), fmt(r.cum), fmt(r.pass)]);
-  rowsData.push([`< ${fmtSize(c.pan.lower)}  (< ${fmtUm(c.pan.lower)}) elek altı`, c.pan.w === null ? '—' : fmt(c.pan.w), fmt(c.pan.pct), c.T ? fmt(100 - c.lossPct) : '—', '—']);
+  rowsData.push([`${panShort(c.pan.lower)}  (< ${fmtUm(c.pan.lower)})`, c.pan.w === null ? '—' : fmt(c.pan.w), fmt(c.pan.pct), c.T ? fmt(100 - c.lossPct) : '—', '—']);
   x.font = F(400, 23);
   rowsData.forEach((rd, i) => {
     if (i === rowsData.length - 1) { x.fillStyle = '#f5f8f7'; x.fillRect(sx, y, cols[0].w + cols[1].w, 46); x.fillRect(sx + cols[0].w + cols[1].w + cols[2].w, y, tw - (cols[0].w + cols[1].w + cols[2].w), 46); }
@@ -545,7 +541,7 @@ function partAOA(rec, type, no, n) {
     ['Toplam numune ağırlığı (g)', c.T ?? ''],
     ['Elek açıklığı (mm)', 'Elek açıklığı (µm)', 'Aralık (mm)', 'Aralık (µm)', 'Ağırlık (g)', 'Elek üstü kalan %', 'Kümülatif kalan %', 'Geçen %'],
     ...c.rows.map((r) => [r.size, Math.round(r.size * 10000) / 10, rangeShort(r, type), rangeUm(r), r.w ?? '', r2(r.pct), r2(r.cum), r2(r.pass)]),
-    ['Elek altı (tava)', '', `< ${fmtSize(c.pan.lower)}`, `< ${fmtUm(c.pan.lower)}`, c.pan.w ?? '', r2(c.pan.pct), c.T ? r2(100 - c.lossPct) : '', ''],
+    ['Elek altı (tava)', '', panShort(c.pan.lower), `< ${fmtUm(c.pan.lower)}`, c.pan.w ?? '', r2(c.pan.pct), c.T ? r2(100 - c.lossPct) : '', ''],
     ['Toplam', '', '', '', r2(c.sumW), c.T ? r2(100 - c.lossPct) : '', '', ''],
     ['Tartılan toplam (g)', r2(c.sumW)], ['Eleme kaybı (g)', r2(c.loss)], ['Eleme kaybı (%)', r2(c.lossPct)],
     ['D10 (mm)', dv(c.D.d10)], ['D50 (mm)', dv(c.D.d50)], ['D90 (mm)', dv(c.D.d90)],
